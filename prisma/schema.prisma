@@ -1,0 +1,99 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  // Uses SQLite out of the box for instant local setup.
+  // To deploy with PostgreSQL (Neon, Supabase, Railway), change provider to "postgresql"
+  // and update DATABASE_URL in .env.
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String              @id @default(cuid())
+  name          String
+  email         String              @unique
+  phone         String?             @unique
+  passwordHash  String
+  role          String              @default("TEACHER") // "ADMIN" | "TEACHER"
+  active        Boolean             @default(true)
+  assignments   TeacherAssignment[]
+  markedRecords AttendanceRecord[]
+  holidays      SchoolHoliday[]
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+}
+
+model TeacherAssignment {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grade     Int // 1 to 11
+  medium    String // "ENGLISH" | "SINHALA" | "TAMIL"
+  createdAt DateTime @default(now())
+
+  @@unique([userId, grade, medium])
+  @@index([grade, medium])
+}
+
+model Student {
+  id                String             @id @default(cuid())
+  admissionNo       String             @unique
+  fullName          String
+  grade             Int // 1 to 11
+  medium            String // "ENGLISH" | "SINHALA" | "TAMIL"
+  parentName        String
+  parentPhone       String
+  dateOfBirth       String? // YYYY-MM-DD
+  address           String? // Village / area
+  enrolledDate      String             @default("2026-01-01") // YYYY-MM-DD; attendance % is calculated from this date onward
+  active            Boolean            @default(true)
+  attendanceRecords AttendanceRecord[]
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([grade, medium, active])
+  @@index([fullName])
+}
+
+model AttendanceRecord {
+  id          String   @id @default(cuid())
+  studentId   String
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  sessionDate String // Canonical YYYY-MM-DD (Sunday date in Sri Lanka local time)
+  status      String // "PRESENT" | "ABSENT"
+  grade       Int // Snapshot of student's grade on this Sunday
+  medium      String // Snapshot of student's medium on this Sunday
+  markedById  String
+  markedBy    User     @relation(fields: [markedById], references: [id])
+  markedAt    DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([studentId, sessionDate])
+  @@index([sessionDate, grade, medium])
+  @@index([studentId, sessionDate])
+}
+
+model SchoolHoliday {
+  id          String   @id @default(cuid())
+  date        String   @unique // Canonical YYYY-MM-DD
+  reason      String
+  createdById String
+  createdBy   User     @relation(fields: [createdById], references: [id])
+  createdAt   DateTime @default(now())
+
+  @@index([date])
+}
+
+model SyncConfig {
+  id                   String    @id @default("default")
+  webhookUrl           String    @default("")
+  syncSecret           String    @default("")
+  autoSyncOnAttendance Boolean   @default(true)
+  lastSyncedAt         DateTime?
+  lastSyncStatus       String? // "SUCCESS" | "ERROR"
+  lastSyncMessage      String?
+  updatedAt            DateTime  @updatedAt
+}
+

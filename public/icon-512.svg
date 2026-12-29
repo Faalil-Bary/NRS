@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0f5132"/>
+  <rect x="36" y="36" width="440" height="440" rx="80" fill="none" stroke="#d4af37" stroke-width="10" opacity="0.6"/>
+  <path d="M256 96 C198 138 144 150 144 234 C144 326 256 394 256 394 C256 394 368 326 368 234 C368 150 314 138 256 96 Z" fill="#198754" opacity="0.35"/>
+  <text x="256" y="274" font-family="system-ui, sans-serif" font-size="128" font-weight="800" fill="#ffffff" text-anchor="middle">NRS</text>
+  <text x="256" y="352" font-family="system-ui, sans-serif" font-size="36" font-weight="600" fill="#e9d8a6" text-anchor="middle" letter-spacing="6">DADALLA</text>
+</svg>
