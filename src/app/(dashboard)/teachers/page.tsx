@@ -74,7 +74,7 @@ export default function TeachersPage() {
     setName("");
     setEmail("");
     setPhone("");
-    setPassword("");
+    setPassword("nrs12345");
     setRole("TEACHER");
     setActive(true);
     setAssignments([]);
@@ -357,14 +357,14 @@ export default function TeachersPage() {
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
                     {editingId
-                      ? "New Password (leave blank to keep current)"
-                      : "Password * (min 6 chars)"}
+                      ? "Reset Password (leave blank to keep current)"
+                      : "Default Password * (teacher can change after login)"}
                   </label>
                   <input
-                    type="password"
+                    type={editingId ? "password" : "text"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={editingId ? "••••••••" : "At least 6 characters"}
+                    placeholder={editingId ? "••••••••" : "e.g. nrs12345"}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>

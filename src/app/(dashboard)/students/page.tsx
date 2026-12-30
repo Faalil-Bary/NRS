@@ -63,6 +63,7 @@ function buildParentPortalWhatsAppUrl(student: {
   medium: string;
   parentName: string;
   parentPhone: string;
+  dateOfBirth?: string | null;
 }) {
   const origin =
     typeof window !== "undefined" ? window.location.origin : "";
@@ -70,9 +71,9 @@ function buildParentPortalWhatsAppUrl(student: {
   const msg = `Assalamu Alaikum ${student.parentName}, ${student.fullName} is registered at ${SCHOOL_INFO.name}, ${SCHOOL_INFO.location} (${formatClassLabel(
     student.grade,
     student.medium
-  )}). You can view your child's Sunday attendance anytime at: ${portalUrl}\n\nPhone: ${
-    student.parentPhone
-  }\nAdmission No: ${student.admissionNo}`;
+  )}). You can view Sunday attendance anytime at: ${portalUrl}\n\nIndex / Admission No: ${
+    student.admissionNo
+  }\nDate of Birth: ${student.dateOfBirth || "(as registered)"}`;
   return `https://wa.me/${formatWhatsAppNumber(student.parentPhone)}?text=${encodeURIComponent(
     msg
   )}`;
@@ -344,22 +345,26 @@ function StudentsDirectoryInner() {
               </p>
               <p className="text-xs text-emerald-800">
                 Assigned to {formatClassLabel(recentlyRegistered.grade, recentlyRegistered.medium)}.
-                Parents can now check attendance via the Parent Portal using phone{" "}
-                <strong>{recentlyRegistered.parentPhone}</strong> &amp; Admission No{" "}
-                <strong>{recentlyRegistered.admissionNo}</strong>.
+                Parents can check attendance via the Parent Portal using Index No{" "}
+                <strong>{recentlyRegistered.admissionNo}</strong> &amp; Date of Birth{" "}
+                <strong>{recentlyRegistered.dateOfBirth || "(set DOB to enable)"}</strong>.
               </p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <a
-              href={buildParentPortalWhatsAppUrl(recentlyRegistered)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              <span>Send Portal Info via WhatsApp</span>
-            </a>
+            {recentlyRegistered.parentPhone &&
+              !recentlyRegistered.parentPhone.toLowerCase().includes("not provided") &&
+              !recentlyRegistered.parentPhone.toLowerCase().includes("pending") && (
+                <a
+                  href={buildParentPortalWhatsAppUrl(recentlyRegistered)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>Send Portal Info via WhatsApp</span>
+                </a>
+              )}
             <button
               type="button"
               onClick={() => setRecentlyRegistered(null)}
@@ -645,10 +650,9 @@ function StudentsDirectoryInner() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Parent / Guardian Name *
+                    Parent / Guardian Name (optional)
                   </label>
                   <input
-                    required
                     value={form.parentName}
                     onChange={(e) => setForm({ ...form, parentName: e.target.value })}
                     placeholder="e.g. M.H. Nizam"
@@ -657,10 +661,9 @@ function StudentsDirectoryInner() {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Parent Phone * (used for Parent Portal)
+                    Parent Phone (optional)
                   </label>
                   <input
-                    required
                     value={form.parentPhone}
                     onChange={(e) => setForm({ ...form, parentPhone: e.target.value })}
                     placeholder="e.g. 0771234567"

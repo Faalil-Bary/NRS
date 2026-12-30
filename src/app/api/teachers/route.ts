@@ -47,7 +47,11 @@ const createTeacherSchema = z.object({
     .optional()
     .nullable()
     .transform((v) => (v && v.length > 0 ? v.replace(/[\s-]/g, "") : null)),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim().length > 0 ? v.trim() : "nrs12345"))
+    .refine((v) => v.length >= 6, "Password must be at least 6 characters"),
   role: z.enum(["ADMIN", "TEACHER"]).default("TEACHER"),
   assignments: z
     .array(
@@ -108,6 +112,7 @@ export async function POST(request: Request) {
         passwordHash,
         role: parsed.data.role,
         active: true,
+        mustChangePassword: true,
         assignments: {
           create: uniqueAssignments,
         },

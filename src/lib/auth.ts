@@ -22,6 +22,7 @@ export interface SessionUser {
   email: string;
   phone: string | null;
   role: UserRole;
+  mustChangePassword: boolean;
   assignments: SessionAssignment[];
 }
 
@@ -83,6 +84,7 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       email: user.email,
       phone: user.phone,
       role: user.role as UserRole,
+      mustChangePassword: user.mustChangePassword,
       assignments: user.assignments.map((a) => ({
         grade: a.grade,
         medium: a.medium as Medium,

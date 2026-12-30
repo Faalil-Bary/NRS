@@ -68,6 +68,7 @@ export async function PATCH(
     if (parsed.data.active !== undefined) updateData.active = parsed.data.active;
     if (parsed.data.password) {
       updateData.passwordHash = await hashPassword(parsed.data.password);
+      updateData.mustChangePassword = true;
     }
 
     const updated = await prisma.$transaction(async (tx) => {

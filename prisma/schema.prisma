@@ -15,10 +15,11 @@ model User {
   name          String
   email         String              @unique
   phone         String?             @unique
-  passwordHash  String
-  role          String              @default("TEACHER") // "ADMIN" | "TEACHER"
-  active        Boolean             @default(true)
-  assignments   TeacherAssignment[]
+  passwordHash       String
+  role               String              @default("TEACHER") // "ADMIN" | "TEACHER"
+  active             Boolean             @default(true)
+  mustChangePassword Boolean             @default(false)
+  assignments        TeacherAssignment[]
   markedRecords AttendanceRecord[]
   holidays      SchoolHoliday[]
   createdAt     DateTime            @default(now())

@@ -7,9 +7,11 @@ import {
   BarChart3,
   BookOpenCheck,
   CalendarOff,
+  CheckCircle2,
   CheckSquare,
   CloudUpload,
   FileSpreadsheet,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -107,6 +109,16 @@ export function AppShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // Change Password modal state
+  const [pwOpen, setPwOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwSuccess, setPwSuccess] = useState(false);
+  const [dismissedDefaultBanner, setDismissedDefaultBanner] = useState(false);
+
   const visibleNav = NAV_ITEMS.filter(
     (item) => !item.adminOnly || user.role === "ADMIN"
   );
@@ -120,6 +132,52 @@ export function AppShell({
       router.refresh();
     } finally {
       setLoggingOut(false);
+    }
+  }
+
+  function openChangePassword() {
+    setDrawerOpen(false);
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setPwError(null);
+    setPwSuccess(false);
+    setPwOpen(true);
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwError(null);
+    if (newPassword.length < 6) {
+      setPwError("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError("New password and confirmation do not match.");
+      return;
+    }
+    setPwSaving(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPwError(data.error || "Could not change password.");
+        return;
+      }
+      setPwSuccess(true);
+      setDismissedDefaultBanner(true);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      router.refresh();
+    } catch {
+      setPwError("Network error while changing password.");
+    } finally {
+      setPwSaving(false);
     }
   }
 
@@ -165,8 +223,8 @@ export function AppShell({
           })}
         </nav>
 
-        <div className="border-t border-white/10 p-4">
-          <div className="mb-3 rounded-xl bg-black/15 px-3 py-2.5">
+        <div className="space-y-2 border-t border-white/10 p-4">
+          <div className="rounded-xl bg-black/15 px-3 py-2.5">
             <p className="truncate text-sm font-semibold text-white">{user.name}</p>
             <p className="truncate text-xs text-emerald-200/80">
               {user.role === "ADMIN"
@@ -176,6 +234,14 @@ export function AppShell({
                   }`}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={openChangePassword}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-white/15 hover:text-white"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>Change Password</span>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -231,7 +297,7 @@ export function AppShell({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 p-3">
+            <nav className="flex-1 space-y-1 overflow-y-auto p-3">
               {visibleNav.map((item) => {
                 const Icon = item.icon;
                 const active =
@@ -255,7 +321,15 @@ export function AppShell({
                 );
               })}
             </nav>
-            <div className="border-t border-white/10 p-4">
+            <div className="space-y-2 border-t border-white/10 p-4">
+              <button
+                type="button"
+                onClick={openChangePassword}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-semibold text-white"
+              >
+                <KeyRound className="h-4 w-4" />
+                <span>Change Password</span>
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -273,9 +347,147 @@ export function AppShell({
       {/* Main Content */}
       <main className="pb-24 lg:pb-10 lg:pl-64">
         <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 lg:px-8">
+          {/* Gentle Default Password Reminder Banner */}
+          {user.mustChangePassword && !dismissedDefaultBanner && (
+            <div className="mb-5 flex flex-col gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+                <KeyRound className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  You are currently using a <strong>default password</strong>. You can set your own personal password anytime.
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openChangePassword}
+                  className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                >
+                  Change Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedDefaultBanner(true)}
+                  className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+                  aria-label="Dismiss"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {children}
         </div>
       </main>
+
+      {/* Change Password Modal */}
+      {pwOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-5 w-5 text-emerald-700" />
+                <h2 className="text-lg font-bold text-slate-900">Change Password</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {pwError && (
+              <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                {pwError}
+              </div>
+            )}
+
+            {pwSuccess ? (
+              <div className="space-y-4 py-2 text-center">
+                <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600" />
+                <div>
+                  <p className="text-base font-bold text-slate-900">
+                    Password Updated!
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Use your new password the next time you sign in.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPwOpen(false)}
+                  className="w-full rounded-xl bg-[#0f5132] py-2.5 text-sm font-bold text-white hover:bg-[#0b3d25]"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleChangePassword} className="space-y-3.5">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Current Password *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    New Password * (at least 6 characters)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Confirm New Password *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPwOpen(false)}
+                    className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={pwSaving}
+                    className="rounded-xl bg-[#0f5132] px-5 py-2 text-sm font-bold text-white hover:bg-[#0b3d25] disabled:opacity-60"
+                  >
+                    {pwSaving ? "Saving..." : "Update Password"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation */}
       <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden">

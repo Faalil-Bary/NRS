@@ -94,8 +94,16 @@ const createStudentSchema = z.object({
   fullName: z.string().trim().min(2, "Student full name is required"),
   grade: z.coerce.number().int().min(1).max(11),
   medium: z.enum(["ENGLISH", "SINHALA", "TAMIL"]),
-  parentName: z.string().trim().min(2, "Parent/Guardian name is required"),
-  parentPhone: z.string().trim().min(7, "Parent/Guardian phone is required"),
+  parentName: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : "Not provided")),
+  parentPhone: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : "Not provided")),
   dateOfBirth: z
     .string()
     .trim()

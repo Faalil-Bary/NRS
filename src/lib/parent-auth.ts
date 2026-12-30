@@ -8,23 +8,8 @@ function getJwtSecret(): Uint8Array {
   return new TextEncoder().encode(secret);
 }
 
-/**
- * Normalizes Sri Lankan phone numbers to local 10-digit form (e.g. 0771234567)
- * so formats like "+94 77 123 4567", "94771234567", "077-123-4567" all match cleanly.
- */
-export function normalizePhone(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  if (digits.startsWith("94") && digits.length === 11) {
-    return `0${digits.slice(2)}`;
-  }
-  if (digits.length === 9 && digits.startsWith("7")) {
-    return `0${digits}`;
-  }
-  return digits;
-}
-
-export async function createParentSessionToken(normalizedPhone: string): Promise<string> {
-  return new SignJWT({ sub: normalizedPhone, kind: "parent" })
+export async function createParentSessionToken(studentId: string): Promise<string> {
+  return new SignJWT({ sub: studentId, kind: "parent_student" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("30d")
@@ -47,14 +32,14 @@ export async function clearParentSessionCookie() {
   cookieStore.delete(PARENT_COOKIE_NAME);
 }
 
-export async function getParentSessionPhone(): Promise<string | null> {
+export async function getParentSessionStudentId(): Promise<string | null> {
   try {
     const cookieStore = await cookies();
     const token = cookieStore.get(PARENT_COOKIE_NAME)?.value;
     if (!token) return null;
 
     const { payload } = await jwtVerify(token, getJwtSecret());
-    if (payload.kind !== "parent" || typeof payload.sub !== "string") return null;
+    if (payload.kind !== "parent_student" || typeof payload.sub !== "string") return null;
     return payload.sub;
   } catch {
     return null;

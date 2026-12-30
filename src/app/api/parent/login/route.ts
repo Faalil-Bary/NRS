@@ -3,14 +3,15 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
   createParentSessionToken,
-  normalizePhone,
   setParentSessionCookie,
 } from "@/lib/parent-auth";
 
 const parentLoginSchema = z.object({
-  parentPhone: z.string().trim().min(7, "Please enter your registered phone number"),
-  admissionNo: z.string().trim().optional(),
-  dateOfBirth: z.string().trim().optional(),
+  admissionNo: z.string().trim().min(1, "Please enter the student's Index / Admission Number"),
+  dateOfBirth: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Please select the student's Date of Birth"),
 });
 
 export async function POST(request: Request) {
@@ -24,68 +25,57 @@ export async function POST(request: Request) {
       );
     }
 
-    const inputPhone = normalizePhone(parsed.data.parentPhone);
-    const inputAdm = parsed.data.admissionNo?.trim().toUpperCase() || "";
-    const inputDob = parsed.data.dateOfBirth?.trim() || "";
+    const inputAdm = parsed.data.admissionNo.trim().toUpperCase();
+    const inputDob = parsed.data.dateOfBirth.trim();
 
-    if (!inputAdm && !inputDob) {
-      return NextResponse.json(
-        { error: "Please enter your child's Admission Number or Date of Birth." },
-        { status: 400 }
-      );
-    }
-
-    // Load active students and match normalized phone + (admissionNo or dateOfBirth)
-    const activeStudents = await prisma.student.findMany({
-      where: { active: true },
+    // Case-insensitive lookup by Admission / Index Number
+    const allStudents = await prisma.student.findMany({
       select: {
         id: true,
         admissionNo: true,
         fullName: true,
-        parentName: true,
-        parentPhone: true,
         dateOfBirth: true,
       },
     });
 
-    const phoneMatched = activeStudents.filter(
-      (s) => normalizePhone(s.parentPhone) === inputPhone
+    const student = allStudents.find(
+      (s) => s.admissionNo.trim().toUpperCase() === inputAdm
     );
 
-    if (phoneMatched.length === 0) {
+    if (!student) {
       return NextResponse.json(
         {
           error:
-            "We could not find a student registered with that parent phone number. Please check with the school office.",
+            "Index / Admission Number not found. Please check the number (e.g. E26995) and try again.",
         },
         { status: 401 }
       );
     }
 
-    const verified = phoneMatched.some((s) => {
-      if (inputAdm && s.admissionNo.trim().toUpperCase() === inputAdm) return true;
-      if (inputDob && s.dateOfBirth && s.dateOfBirth.trim() === inputDob) return true;
-      return false;
-    });
-
-    if (!verified) {
+    if (!student.dateOfBirth) {
       return NextResponse.json(
         {
-          error: inputAdm
-            ? "The Admission Number does not match this phone number."
-            : "The Date of Birth does not match this phone number.",
+          error:
+            "Date of Birth is not yet recorded for this student. Please ask the school admin to update it.",
         },
         { status: 401 }
       );
     }
 
-    const token = await createParentSessionToken(inputPhone);
+    if (student.dateOfBirth.trim() !== inputDob) {
+      return NextResponse.json(
+        { error: "Date of Birth does not match this Index / Admission Number." },
+        { status: 401 }
+      );
+    }
+
+    const token = await createParentSessionToken(student.id);
     await setParentSessionCookie(token);
 
     return NextResponse.json({
       ok: true,
-      parentName: phoneMatched[0].parentName,
-      childrenCount: phoneMatched.length,
+      studentName: student.fullName,
+      admissionNo: student.admissionNo,
     });
   } catch (error) {
     console.error("Parent login error:", error);
