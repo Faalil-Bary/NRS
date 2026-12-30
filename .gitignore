@@ -33,3 +33,4 @@ next-env.d.ts
 # real school student data CSVs (keep local only)
 data/
 
+.neon

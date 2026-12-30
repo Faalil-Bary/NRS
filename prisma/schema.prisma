@@ -3,11 +3,9 @@ generator client {
 }
 
 datasource db {
-  // Uses SQLite out of the box for instant local setup.
-  // To deploy with PostgreSQL (Neon, Supabase, Railway), change provider to "postgresql"
-  // and update DATABASE_URL in .env.
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model User {
