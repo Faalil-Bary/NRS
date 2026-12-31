@@ -11,12 +11,20 @@ import {
 interface SundayDatePickerProps {
   value: string;
   onChange: (date: string) => void;
+  /** Optional upper bound (YYYY-MM-DD); prevents stepping or picking dates after maxDate (used for Teachers) */
+  maxDate?: string;
 }
 
-export function SundayDatePicker({ value, onChange }: SundayDatePickerProps) {
+export function SundayDatePicker({
+  value,
+  onChange,
+  maxDate,
+}: SundayDatePickerProps) {
   const latestSunday = getMostRecentSunday();
   const isLatest = value === latestSunday;
   const sundayCheck = isSunday(value);
+  const nextWeekDate = addDays(value, 7);
+  const nextDisabled = Boolean(maxDate && nextWeekDate > maxDate);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -37,8 +45,11 @@ export function SundayDatePicker({ value, onChange }: SundayDatePickerProps) {
           <input
             type="date"
             value={value}
+            max={maxDate}
             onChange={(e) => {
-              if (e.target.value) onChange(e.target.value);
+              if (!e.target.value) return;
+              if (maxDate && e.target.value > maxDate) return;
+              onChange(e.target.value);
             }}
             className="absolute inset-0 cursor-pointer opacity-0"
             aria-label="Select date"
@@ -47,9 +58,14 @@ export function SundayDatePicker({ value, onChange }: SundayDatePickerProps) {
 
         <button
           type="button"
-          onClick={() => onChange(addDays(value, 7))}
-          className="flex h-10 w-10 items-center justify-center rounded-r-xl text-slate-600 transition hover:bg-emerald-50 hover:text-emerald-900"
-          title="Next Sunday"
+          disabled={nextDisabled}
+          onClick={() => !nextDisabled && onChange(nextWeekDate)}
+          className={`flex h-10 w-10 items-center justify-center rounded-r-xl transition ${
+            nextDisabled
+              ? "cursor-not-allowed text-slate-300"
+              : "text-slate-600 hover:bg-emerald-50 hover:text-emerald-900"
+          }`}
+          title={nextDisabled ? "Future weeks are locked" : "Next Sunday"}
           aria-label="Next Sunday"
         >
           <ChevronRight className="h-4 w-4" />
@@ -62,12 +78,12 @@ export function SundayDatePicker({ value, onChange }: SundayDatePickerProps) {
           onClick={() => onChange(latestSunday)}
           className="rounded-lg border border-emerald-700/20 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
         >
-          Latest Sunday
+          This Week&apos;s Sunday
         </button>
       )}
 
       {!sundayCheck && (
-        <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 border border-amber-200">
+        <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
           Special session (not a Sunday)
         </span>
       )}

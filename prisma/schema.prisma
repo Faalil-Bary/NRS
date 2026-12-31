@@ -89,6 +89,7 @@ model SyncConfig {
   id                   String    @id @default("default")
   webhookUrl           String    @default("")
   syncSecret           String    @default("")
+  mainSheetName        String    @default("") // Blank = first tab in spreadsheet; used for live cell updates
   autoSyncOnAttendance Boolean   @default(true)
   lastSyncedAt         DateTime?
   lastSyncStatus       String? // "SUCCESS" | "ERROR"

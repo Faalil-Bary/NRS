@@ -13,6 +13,13 @@ export interface SyncResult {
   };
 }
 
+export interface LiveAttendanceSyncResult {
+  attempted: boolean;
+  ok: boolean;
+  message: string;
+  updatedRows?: number;
+}
+
 export async function getSyncConfig() {
   const dbConfig = await prisma.syncConfig.findUnique({
     where: { id: "default" },
@@ -23,6 +30,8 @@ export async function getSyncConfig() {
       dbConfig?.webhookUrl || process.env.GOOGLE_SHEETS_WEBHOOK_URL || "",
     syncSecret:
       dbConfig?.syncSecret || process.env.GOOGLE_SHEETS_SYNC_SECRET || "",
+    mainSheetName:
+      dbConfig?.mainSheetName || process.env.GOOGLE_SHEETS_MAIN_TAB || "",
     autoSyncOnAttendance: dbConfig?.autoSyncOnAttendance ?? true,
     lastSyncedAt: dbConfig?.lastSyncedAt ?? null,
     lastSyncStatus: dbConfig?.lastSyncStatus ?? null,
@@ -31,8 +40,125 @@ export async function getSyncConfig() {
 }
 
 /**
- * Builds the 4 backup sheets (Students, Classwise Summary, Attendance Matrix, Attendance Log)
- * and pushes them to the configured Google Apps Script Web App URL.
+ * Surgically updates ONLY the saved class's Present/Absent checkboxes (TRUE/FALSE)
+ * in the school's existing Google Sheet tab for that Sunday, preserving all existing formulas!
+ * Awaited during POST /api/attendance so it completes reliably on Vercel serverless functions.
+ */
+export async function syncAttendanceSaveToGoogleSheets(params: {
+  sessionDate: string;
+  grade: number;
+  medium: string;
+  records: { admissionNo: string; fullName: string; status: "PRESENT" | "ABSENT" }[];
+}): Promise<LiveAttendanceSyncResult> {
+  const config = await getSyncConfig();
+
+  if (!config.webhookUrl.trim() || !config.autoSyncOnAttendance) {
+    return {
+      attempted: false,
+      ok: true,
+      message: "Google Sheets auto-sync not enabled.",
+    };
+  }
+
+  try {
+    const payload = {
+      action: "updateAttendance",
+      secret: config.syncSecret,
+      mainSheetName: config.mainSheetName.trim(),
+      sessionDate: params.sessionDate,
+      grade: params.grade,
+      medium: params.medium,
+      records: params.records,
+    };
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+
+    const response = await fetch(config.webhookUrl.trim(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    const rawText = await response.text();
+    let parsedJson: { ok?: boolean; error?: string; updatedRows?: number; columnHeader?: string } | null = null;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      parsedJson = null;
+    }
+
+    if (!response.ok || (parsedJson && parsedJson.ok === false)) {
+      const errMsg =
+        parsedJson?.error || `Google Sheets sync returned HTTP ${response.status}.`;
+      await prisma.syncConfig.upsert({
+        where: { id: "default" },
+        update: { lastSyncStatus: "ERROR", lastSyncMessage: errMsg },
+        create: {
+          id: "default",
+          webhookUrl: config.webhookUrl,
+          syncSecret: config.syncSecret,
+          mainSheetName: config.mainSheetName,
+          autoSyncOnAttendance: config.autoSyncOnAttendance,
+          lastSyncStatus: "ERROR",
+          lastSyncMessage: errMsg,
+        },
+      });
+      return { attempted: true, ok: false, message: errMsg };
+    }
+
+    const updatedRows = parsedJson?.updatedRows ?? params.records.length;
+    const now = new Date();
+    const msg = `Synced ${updatedRows} attendance mark${updatedRows === 1 ? "" : "s"} for ${params.sessionDate} (Grade ${params.grade} ${MEDIUM_LABELS[params.medium as Medium] ?? params.medium}) to Google Sheets.`;
+
+    await prisma.syncConfig.upsert({
+      where: { id: "default" },
+      update: {
+        lastSyncedAt: now,
+        lastSyncStatus: "SUCCESS",
+        lastSyncMessage: msg,
+      },
+      create: {
+        id: "default",
+        webhookUrl: config.webhookUrl,
+        syncSecret: config.syncSecret,
+        mainSheetName: config.mainSheetName,
+        autoSyncOnAttendance: config.autoSyncOnAttendance,
+        lastSyncedAt: now,
+        lastSyncStatus: "SUCCESS",
+        lastSyncMessage: msg,
+      },
+    });
+
+    return { attempted: true, ok: true, message: msg, updatedRows };
+  } catch (err) {
+    const errMsg =
+      err instanceof Error
+        ? `Google Sheets sync error: ${err.message}`
+        : "Google Sheets sync failed.";
+    await prisma.syncConfig.upsert({
+      where: { id: "default" },
+      update: { lastSyncStatus: "ERROR", lastSyncMessage: errMsg },
+      create: {
+        id: "default",
+        webhookUrl: config.webhookUrl,
+        syncSecret: config.syncSecret,
+        mainSheetName: config.mainSheetName,
+        autoSyncOnAttendance: config.autoSyncOnAttendance,
+        lastSyncStatus: "ERROR",
+        lastSyncMessage: errMsg,
+      },
+    });
+    return { attempted: true, ok: false, message: errMsg };
+  }
+}
+
+/**
+ * Builds the 4 backup sheets (NRS Backup - Students, Classwise, Matrix, Log)
+ * and pushes them to the configured Google Apps Script Web App URL without overwriting the main tab.
  */
 export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
   const config = await getSyncConfig();
@@ -75,7 +201,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
       new Set(records.map((r) => r.sessionDate))
     ).sort();
 
-    // 1. Students sheet
+    // 1. Students backup sheet
     const studentsSheet: (string | number)[][] = [
       [
         "Admission No",
@@ -160,7 +286,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
       }),
     ];
 
-    // 3. Attendance Matrix sheet (matches traditional Google Sheets attendance register!)
+    // 3. Attendance Matrix sheet
     const statusMap = new Map<string, string>();
     for (const r of records) {
       statusMap.set(`${r.studentId}_${r.sessionDate}`, r.status);
@@ -229,14 +355,15 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
     ];
 
     const payload = {
+      action: "fullBackup",
       secret: config.syncSecret,
       school: "Nabaviyyah Religious School, Dadalla, Galle",
       exportedAt: new Date().toISOString(),
       sheets: {
-        Students: studentsSheet,
-        "Classwise Summary": classwiseSheet,
-        "Attendance Matrix": matrixSheet,
-        "Attendance Log": logSheet,
+        "NRS Backup - Students": studentsSheet,
+        "NRS Backup - Classwise": classwiseSheet,
+        "NRS Backup - Matrix": matrixSheet,
+        "NRS Backup - Log": logSheet,
       },
     };
 
@@ -274,6 +401,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
           id: "default",
           webhookUrl: config.webhookUrl,
           syncSecret: config.syncSecret,
+          mainSheetName: config.mainSheetName,
           autoSyncOnAttendance: config.autoSyncOnAttendance,
           lastSyncStatus: "ERROR",
           lastSyncMessage: errMsg,
@@ -296,6 +424,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
         id: "default",
         webhookUrl: config.webhookUrl,
         syncSecret: config.syncSecret,
+        mainSheetName: config.mainSheetName,
         autoSyncOnAttendance: config.autoSyncOnAttendance,
         lastSyncedAt: now,
         lastSyncStatus: "SUCCESS",
@@ -329,6 +458,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
         id: "default",
         webhookUrl: config.webhookUrl,
         syncSecret: config.syncSecret,
+        mainSheetName: config.mainSheetName,
         autoSyncOnAttendance: config.autoSyncOnAttendance,
         lastSyncStatus: "ERROR",
         lastSyncMessage: errMsg,
@@ -339,8 +469,7 @@ export async function syncFullBackupToGoogleSheets(): Promise<SyncResult> {
 }
 
 /**
- * Non-blocking auto-sync triggered after marking attendance or registering/importing students.
- * Never throws or blocks the main user request.
+ * Non-blocking full backup trigger used after registering/importing/promoting students.
  */
 export function triggerAutoSyncIfEnabled() {
   getSyncConfig()
@@ -352,75 +481,4 @@ export function triggerAutoSyncIfEnabled() {
     .catch((err) => {
       console.error("Background Google Sheets auto-sync error:", err);
     });
-}
-
-export function buildAppsScriptCode(secret: string): string {
-  const safeSecret = (secret || "CHANGE_ME_TO_MATCH_APP_SECRET").replace(/"/g, '\\"');
-  return `/**
- * Nabaviyyah Religious School, Dadalla, Galle
- * Google Sheets Automatic Backup Receiver (Apps Script)
- *
- * Setup:
- * 1. Open your Google Sheet -> Extensions -> Apps Script
- * 2. Paste this entire script and click Save
- * 3. Click Deploy -> New deployment -> Web app
- *    - Execute as: Me
- *    - Who has access: Anyone
- * 4. Copy the Web App URL and paste it in the NRS App -> Google Sheets Backup page
- */
-
-const SYNC_SECRET = "${safeSecret}";
-
-function doPost(e) {
-  try {
-    const payload = JSON.parse(e.postData.contents || "{}");
-
-    if (SYNC_SECRET && payload.secret !== SYNC_SECRET) {
-      return ContentService.createTextOutput(
-        JSON.stringify({ ok: false, error: "Invalid sync secret." })
-      ).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheetsData = payload.sheets || {};
-    const sheetNames = Object.keys(sheetsData);
-
-    for (let i = 0; i < sheetNames.length; i++) {
-      const name = sheetNames[i];
-      const rows = sheetsData[name];
-      if (!Array.isArray(rows) || rows.length === 0) continue;
-
-      let sheet = ss.getSheetByName(name);
-      if (!sheet) {
-        sheet = ss.insertSheet(name);
-      } else {
-        sheet.clearContents();
-      }
-
-      const numRows = rows.length;
-      const numCols = rows[0].length;
-      sheet.getRange(1, 1, numRows, numCols).setValues(rows);
-
-      // Style header row cleanly
-      const headerRange = sheet.getRange(1, 1, 1, numCols);
-      headerRange.setBackground("#0f5132");
-      headerRange.setFontColor("#ffffff");
-      headerRange.setFontWeight("bold");
-      sheet.setFrozenRows(1);
-    }
-
-    return ContentService.createTextOutput(
-      JSON.stringify({
-        ok: true,
-        updatedAt: new Date().toISOString(),
-        sheetsUpdated: sheetNames.length,
-      })
-    ).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(
-      JSON.stringify({ ok: false, error: String(err) })
-    ).setMimeType(ContentService.MimeType.JSON);
-  }
-}
-`;
 }

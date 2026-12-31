@@ -40,6 +40,7 @@ const updateConfigSchema = z.object({
       "Webhook URL must start with https://"
     ),
   syncSecret: z.string().trim().max(120),
+  mainSheetName: z.string().trim().max(100).optional().default(""),
   autoSyncOnAttendance: z.boolean(),
 });
 

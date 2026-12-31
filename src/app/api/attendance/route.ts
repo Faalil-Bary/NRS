@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { canAccessClass, getCurrentUser } from "@/lib/auth";
 import { getMostRecentSunday } from "@/lib/dates";
 import { MEDIUMS } from "@/lib/constants";
-import { triggerAutoSyncIfEnabled } from "@/lib/google-sheets-sync";
+import { syncAttendanceSaveToGoogleSheets } from "@/lib/google-sheets-sync";
 
 export async function GET(request: Request) {
   const user = await getCurrentUser();
@@ -12,10 +12,11 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const currentWeekSunday = getMostRecentSunday();
   const { searchParams } = new URL(request.url);
   const gradeParam = Number(searchParams.get("grade"));
   const mediumParam = (searchParams.get("medium") || "").toUpperCase();
-  const sessionDate = searchParams.get("date") || getMostRecentSunday();
+  const sessionDate = searchParams.get("date") || currentWeekSunday;
 
   if (!Number.isInteger(gradeParam) || gradeParam < 1 || gradeParam > 11) {
     return NextResponse.json({ error: "Invalid grade (1–11)." }, { status: 400 });
@@ -32,6 +33,34 @@ export async function GET(request: Request) {
       { error: "You are not assigned to this class." },
       { status: 403 }
     );
+  }
+
+  const isTeacher = user.role === "TEACHER";
+  const isFutureBlocked = isTeacher && sessionDate > currentWeekSunday;
+  const isPreviousWeek = isTeacher && sessionDate < currentWeekSunday;
+  const isReadOnly = isTeacher && sessionDate !== currentWeekSunday;
+
+  const readOnlyReason = isFutureBlocked
+    ? "Next week and future dates cannot be marked in advance. Teachers can only mark attendance for this week's Sunday."
+    : isPreviousWeek
+    ? "Previous weeks' attendance is read-only for teachers. Please contact an Admin if a correction is needed."
+    : null;
+
+  if (isFutureBlocked) {
+    return NextResponse.json({
+      grade: gradeParam,
+      medium: mediumParam,
+      sessionDate,
+      currentWeekSunday,
+      isReadOnly: true,
+      isFutureBlocked: true,
+      readOnlyReason,
+      holiday: null,
+      alreadyMarked: false,
+      lastMarkedBy: null,
+      lastMarkedAt: null,
+      students: [],
+    });
   }
 
   const holiday = await prisma.schoolHoliday.findUnique({
@@ -100,6 +129,10 @@ export async function GET(request: Request) {
     grade: gradeParam,
     medium: mediumParam,
     sessionDate,
+    currentWeekSunday,
+    isReadOnly,
+    isFutureBlocked: false,
+    readOnlyReason,
     holiday: holiday
       ? {
           id: holiday.id,
@@ -164,6 +197,20 @@ export async function POST(request: Request) {
       );
     }
 
+    // Teachers can ONLY mark/update the current week's Sunday (previous weeks are read-only, future weeks blocked)
+    const currentWeekSunday = getMostRecentSunday();
+    if (user.role === "TEACHER" && sessionDate !== currentWeekSunday) {
+      return NextResponse.json(
+        {
+          error:
+            sessionDate < currentWeekSunday
+              ? "Previous weeks' attendance is read-only for teachers. Please contact an Admin to update past records."
+              : "Future weeks cannot be marked in advance. Teachers can only mark attendance for this week's Sunday.",
+        },
+        { status: 403 }
+      );
+    }
+
     const holiday = await prisma.schoolHoliday.findUnique({
       where: { date: sessionDate },
     });
@@ -185,10 +232,10 @@ export async function POST(request: Request) {
         active: true,
         enrolledDate: { lte: sessionDate },
       },
-      select: { id: true },
+      select: { id: true, admissionNo: true, fullName: true },
     });
-    const validSet = new Set(validStudents.map((s) => s.id));
-    const filteredRecords = records.filter((r) => validSet.has(r.studentId));
+    const studentMap = new Map(validStudents.map((s) => [s.id, s]));
+    const filteredRecords = records.filter((r) => studentMap.has(r.studentId));
 
     await prisma.$transaction(
       filteredRecords.map((rec) =>
@@ -220,7 +267,20 @@ export async function POST(request: Request) {
     const presentCount = filteredRecords.filter((r) => r.status === "PRESENT").length;
     const absentCount = filteredRecords.length - presentCount;
 
-    triggerAutoSyncIfEnabled();
+    // Await live surgical Google Sheets update so it reliably completes on Vercel serverless functions
+    const sheetsSync = await syncAttendanceSaveToGoogleSheets({
+      sessionDate,
+      grade,
+      medium,
+      records: filteredRecords.map((rec) => {
+        const s = studentMap.get(rec.studentId)!;
+        return {
+          admissionNo: s.admissionNo,
+          fullName: s.fullName,
+          status: rec.status,
+        };
+      }),
+    });
 
     return NextResponse.json({
       ok: true,
@@ -228,6 +288,7 @@ export async function POST(request: Request) {
       presentCount,
       absentCount,
       sessionDate,
+      sheetsSync,
     });
   } catch (error) {
     console.error("Save attendance error:", error);

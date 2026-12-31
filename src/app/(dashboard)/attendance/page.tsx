@@ -7,6 +7,7 @@ import {
   CalendarOff,
   Check,
   CheckCheck,
+  Lock,
   Save,
   Search,
   UserCheck,
@@ -52,10 +53,19 @@ function AttendanceMarkingInner() {
     () => searchParams.get("date") || getMostRecentSunday()
   );
 
-  const [students, setStudents] = useState<RosterStudent[]>([]);
-  const [holiday, setHoliday] = useState<{ id: string; date: string; reason: string } | null>(
-    null
+  const [currentWeekSunday, setCurrentWeekSunday] = useState<string>(() =>
+    getMostRecentSunday()
   );
+  const [isReadOnly, setIsReadOnly] = useState(false);
+  const [isFutureBlocked, setIsFutureBlocked] = useState(false);
+  const [readOnlyReason, setReadOnlyReason] = useState<string | null>(null);
+
+  const [students, setStudents] = useState<RosterStudent[]>([]);
+  const [holiday, setHoliday] = useState<{
+    id: string;
+    date: string;
+    reason: string;
+  } | null>(null);
   const [statuses, setStatuses] = useState<Record<string, "PRESENT" | "ABSENT">>({});
   const [alreadyMarked, setAlreadyMarked] = useState(false);
   const [lastMarkedBy, setLastMarkedBy] = useState<string | null>(null);
@@ -67,7 +77,7 @@ function AttendanceMarkingInner() {
   );
   const [dirty, setDirty] = useState(false);
 
-  // Load current user so teachers auto-select their assigned class
+  // Load current user so teachers auto-select their assigned class and snap future dates to this week
   useEffect(() => {
     async function loadMe() {
       const res = await fetch("/api/auth/me");
@@ -75,15 +85,19 @@ function AttendanceMarkingInner() {
         const data = await res.json();
         const u: SessionUser = data.user;
         setUser(u);
-        if (u.role === "TEACHER" && u.assignments.length > 0) {
-          const urlGrade = Number(searchParams.get("grade"));
-          const urlMedium = searchParams.get("medium")?.toUpperCase();
-          const hasUrlMatch = u.assignments.some(
-            (a) => a.grade === urlGrade && a.medium === urlMedium
-          );
-          if (!hasUrlMatch) {
-            setGrade(u.assignments[0].grade);
-            setMedium(u.assignments[0].medium);
+        if (u.role === "TEACHER") {
+          const thisSunday = getMostRecentSunday();
+          setSessionDate((prev) => (prev > thisSunday ? thisSunday : prev));
+          if (u.assignments.length > 0) {
+            const urlGrade = Number(searchParams.get("grade"));
+            const urlMedium = searchParams.get("medium")?.toUpperCase();
+            const hasUrlMatch = u.assignments.some(
+              (a) => a.grade === urlGrade && a.medium === urlMedium
+            );
+            if (!hasUrlMatch) {
+              setGrade(u.assignments[0].grade);
+              setMedium(u.assignments[0].medium);
+            }
           }
         }
       }
@@ -109,18 +123,26 @@ function AttendanceMarkingInner() {
         return;
       }
 
+      if (data.currentWeekSunday) setCurrentWeekSunday(data.currentWeekSunday);
+      setIsReadOnly(Boolean(data.isReadOnly));
+      setIsFutureBlocked(Boolean(data.isFutureBlocked));
+      setReadOnlyReason(data.readOnlyReason ?? null);
       setHoliday(data.holiday ?? null);
-      setStudents(data.students);
-      setAlreadyMarked(data.alreadyMarked);
-      setLastMarkedBy(data.lastMarkedBy);
+      setStudents(data.students ?? []);
+      setAlreadyMarked(Boolean(data.alreadyMarked));
+      setLastMarkedBy(data.lastMarkedBy ?? null);
 
-      // If already marked, hydrate saved statuses; otherwise default all to PRESENT for fast 1-tap marking!
       const initial: Record<string, "PRESENT" | "ABSENT"> = {};
-      for (const s of data.students as RosterStudent[]) {
-        initial[s.id] = s.status ?? "PRESENT";
+      for (const s of (data.students ?? []) as RosterStudent[]) {
+        if (s.status) {
+          initial[s.id] = s.status;
+        } else if (!data.isReadOnly) {
+          // Only default unmarked students to PRESENT when editable
+          initial[s.id] = "PRESENT";
+        }
       }
       setStatuses(initial);
-      setDirty(!data.alreadyMarked && data.students.length > 0);
+      setDirty(!data.isReadOnly && !data.alreadyMarked && (data.students?.length ?? 0) > 0);
     } catch {
       setToast({ type: "error", text: "Network error loading roster." });
     } finally {
@@ -140,11 +162,13 @@ function AttendanceMarkingInner() {
   }, [user, grade, medium, sessionDate, loadRoster]);
 
   function setStudentStatus(studentId: string, status: "PRESENT" | "ABSENT") {
+    if (isReadOnly) return;
     setStatuses((prev) => ({ ...prev, [studentId]: status }));
     setDirty(true);
   }
 
   function markAll(status: "PRESENT" | "ABSENT") {
+    if (isReadOnly) return;
     const next: Record<string, "PRESENT" | "ABSENT"> = {};
     for (const s of students) {
       next[s.id] = status;
@@ -154,7 +178,7 @@ function AttendanceMarkingInner() {
   }
 
   async function handleSave() {
-    if (students.length === 0) return;
+    if (students.length === 0 || isReadOnly) return;
     setSaving(true);
     setToast(null);
     try {
@@ -174,9 +198,17 @@ function AttendanceMarkingInner() {
       }
       setAlreadyMarked(true);
       setDirty(false);
+
+      let sheetsNote = "";
+      if (data.sheetsSync?.attempted) {
+        sheetsNote = data.sheetsSync.ok
+          ? " · Updated Google Sheet!"
+          : " · Saved to DB (Google Sheet sync failed — check Backup page)";
+      }
+
       setToast({
         type: "success",
-        text: `Saved ${formatClassLabel(grade, medium)}: ${data.presentCount} Present, ${data.absentCount} Absent.`,
+        text: `Saved ${formatClassLabel(grade, medium)}: ${data.presentCount} Present, ${data.absentCount} Absent${sheetsNote}`,
       });
     } catch {
       setToast({ type: "error", text: "Network error while saving." });
@@ -197,10 +229,23 @@ function AttendanceMarkingInner() {
   }, [students, search]);
 
   const presentCount = useMemo(
-    () => students.filter((s) => (statuses[s.id] ?? "PRESENT") === "PRESENT").length,
-    [students, statuses]
+    () =>
+      students.filter((s) =>
+        isReadOnly
+          ? statuses[s.id] === "PRESENT"
+          : (statuses[s.id] ?? "PRESENT") === "PRESENT"
+      ).length,
+    [students, statuses, isReadOnly]
   );
-  const absentCount = students.length - presentCount;
+  const absentCount = useMemo(
+    () =>
+      students.filter((s) =>
+        isReadOnly
+          ? statuses[s.id] === "ABSENT"
+          : (statuses[s.id] ?? "PRESENT") === "ABSENT"
+      ).length,
+    [students, statuses, isReadOnly]
+  );
 
   const isTeacher = user?.role === "TEACHER";
 
@@ -213,10 +258,16 @@ function AttendanceMarkingInner() {
             Mark Sunday Attendance
           </h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Tap Present or Absent for each student, then save.
+            {isTeacher
+              ? "Mark attendance for this week's Sunday. Previous weeks are view-only."
+              : "Tap Present or Absent for each student, then save."}
           </p>
         </div>
-        <SundayDatePicker value={sessionDate} onChange={setSessionDate} />
+        <SundayDatePicker
+          value={sessionDate}
+          onChange={setSessionDate}
+          maxDate={isTeacher ? currentWeekSunday : undefined}
+        />
       </div>
 
       {/* Class Selector */}
@@ -298,6 +349,23 @@ function AttendanceMarkingInner() {
         )}
       </div>
 
+      {/* Read-Only Banner for Teachers viewing Previous Weeks */}
+      {isReadOnly && !isFutureBlocked && readOnlyReason && (
+        <div className="flex flex-col gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-amber-950 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5 text-sm">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <span>{readOnlyReason}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSessionDate(currentWeekSunday)}
+            className="shrink-0 self-start rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-700 sm:self-auto"
+          >
+            Go to This Week&apos;s Sunday
+          </button>
+        </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
@@ -316,8 +384,28 @@ function AttendanceMarkingInner() {
         </div>
       )}
 
-      {/* Holiday Notice OR Marking Sheet */}
-      {holiday ? (
+      {/* Future Week Locked Screen for Teachers */}
+      {isFutureBlocked ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-600">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h2 className="mt-3 text-lg font-bold text-slate-900">
+            Future Weeks Are Locked
+          </h2>
+          <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+            {readOnlyReason}
+          </p>
+          <button
+            type="button"
+            onClick={() => setSessionDate(currentWeekSunday)}
+            className="mt-4 inline-flex items-center rounded-xl bg-[#0f5132] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#0b3d25]"
+          >
+            Open This Week&apos;s Sunday
+          </button>
+        </div>
+      ) : holiday ? (
+        /* Holiday Notice */
         <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-6 text-center text-indigo-950">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700">
             <CalendarOff className="h-6 w-6" />
@@ -349,13 +437,19 @@ function AttendanceMarkingInner() {
                   Grade {grade}
                 </h2>
                 <MediumBadge medium={medium} />
+                {isReadOnly && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    <Lock className="h-3 w-3" />
+                    Read-Only
+                  </span>
+                )}
                 {alreadyMarked ? (
                   <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
                     Marked{lastMarkedBy ? ` by ${lastMarkedBy.split(" ")[0]}` : ""}
                   </span>
                 ) : (
                   <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                    Not Saved Yet
+                    {isReadOnly ? "Not Marked" : "Not Saved Yet"}
                   </span>
                 )}
               </div>
@@ -384,22 +478,24 @@ function AttendanceMarkingInner() {
                 />
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => markAll("PRESENT")}
-                  className="flex-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-none"
-                >
-                  Mark All Present
-                </button>
-                <button
-                  type="button"
-                  onClick={() => markAll("ABSENT")}
-                  className="flex-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 sm:flex-none"
-                >
-                  Mark All Absent
-                </button>
-              </div>
+              {!isReadOnly && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => markAll("PRESENT")}
+                    className="flex-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 sm:flex-none"
+                  >
+                    Mark All Present
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => markAll("ABSENT")}
+                    className="flex-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 sm:flex-none"
+                  >
+                    Mark All Absent
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -420,14 +516,17 @@ function AttendanceMarkingInner() {
             ) : (
               <ul className="divide-y divide-slate-100">
                 {filteredStudents.map((student, idx) => {
-                  const current = statuses[student.id] ?? "PRESENT";
-                  const isPresent = current === "PRESENT";
+                  const savedOrCurrent = isReadOnly
+                    ? statuses[student.id] ?? null
+                    : statuses[student.id] ?? "PRESENT";
+                  const isPresent = savedOrCurrent === "PRESENT";
+                  const isAbsent = savedOrCurrent === "ABSENT";
 
                   return (
                     <li
                       key={student.id}
                       className={`flex flex-col gap-3 px-4 py-3.5 transition sm:flex-row sm:items-center sm:justify-between ${
-                        !isPresent ? "bg-rose-50/40" : "hover:bg-slate-50/60"
+                        isAbsent ? "bg-rose-50/40" : "hover:bg-slate-50/60"
                       }`}
                     >
                       <div className="min-w-0 flex-1">
@@ -458,33 +557,53 @@ function AttendanceMarkingInner() {
                         </div>
                       </div>
 
-                      {/* Large Touch-Friendly Present / Absent Buttons */}
-                      <div className="grid grid-cols-2 gap-2 pl-8 sm:w-56 sm:pl-0">
-                        <button
-                          type="button"
-                          onClick={() => setStudentStatus(student.id, "PRESENT")}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold transition active:scale-[0.98] ${
-                            isPresent
-                              ? "border-emerald-600 bg-emerald-600 text-white shadow-xs"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300"
-                          }`}
-                        >
-                          <Check className="h-4 w-4" />
-                          <span>Present</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setStudentStatus(student.id, "ABSENT")}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold transition active:scale-[0.98] ${
-                            !isPresent
-                              ? "border-rose-600 bg-rose-600 text-white shadow-xs"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-rose-300"
-                          }`}
-                        >
-                          <X className="h-4 w-4" />
-                          <span>Absent</span>
-                        </button>
-                      </div>
+                      {/* Read-only pill vs editable Present / Absent buttons */}
+                      {isReadOnly ? (
+                        <div className="pl-8 sm:pl-0">
+                          {isPresent ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
+                              <Check className="h-3.5 w-3.5" />
+                              Present
+                            </span>
+                          ) : isAbsent ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-3.5 py-1.5 text-xs font-bold text-rose-800">
+                              <X className="h-3.5 w-3.5" />
+                              Absent
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-500">
+                              Not Marked
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2 pl-8 sm:w-56 sm:pl-0">
+                          <button
+                            type="button"
+                            onClick={() => setStudentStatus(student.id, "PRESENT")}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold transition active:scale-[0.98] ${
+                              isPresent
+                                ? "border-emerald-600 bg-emerald-600 text-white shadow-xs"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300"
+                            }`}
+                          >
+                            <Check className="h-4 w-4" />
+                            <span>Present</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStudentStatus(student.id, "ABSENT")}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-bold transition active:scale-[0.98] ${
+                              isAbsent
+                                ? "border-rose-600 bg-rose-600 text-white shadow-xs"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-rose-300"
+                            }`}
+                          >
+                            <X className="h-4 w-4" />
+                            <span>Absent</span>
+                          </button>
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -492,8 +611,8 @@ function AttendanceMarkingInner() {
             )}
           </div>
 
-          {/* Sticky Bottom Save Bar */}
-          {students.length > 0 && (
+          {/* Sticky Bottom Save Bar (Hidden in Read-Only Mode) */}
+          {students.length > 0 && !isReadOnly && (
             <div className="fixed inset-x-0 bottom-16 z-20 px-4 lg:bottom-6 lg:left-64">
               <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 rounded-2xl border border-emerald-950/15 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md">
                 <div className="text-xs sm:text-sm">
@@ -535,9 +654,7 @@ function AttendanceMarkingInner() {
 export default function AttendancePage() {
   return (
     <Suspense
-      fallback={
-        <div className="h-48 animate-pulse rounded-2xl bg-white/60" />
-      }
+      fallback={<div className="h-48 animate-pulse rounded-2xl bg-white/60" />}
     >
       <AttendanceMarkingInner />
     </Suspense>
